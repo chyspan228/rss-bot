@@ -84,24 +84,17 @@ async function robloxFind(name) {
   if (!r.ok) throw new Error('roblox ' + r.status);
   return (await r.json()).data[0];
 }
-async function robloxDescription(id) {
-  const r = await fetch(`https://users.roblox.com/v1/users/${id}`);
-  if (!r.ok) throw new Error('roblox ' + r.status);
-  return (await r.json()).description || '';
-}
-
-// Шаг 1: проверяем ник и выдаём код
-async function askCode(env, p, name, state) {
+// Регистрация или смена ника: проверяем только, что такой ник есть и свободен
+async function setNick(env, p, name, change) {
   let user;
   try { user = await robloxFind(name); }
   catch { return send(env, p.id, 'Roblox не отвечает, попробуйте позже.'); }
   if (!user) return send(env, p.id, '❌ Неверно указан ник. Напишите ещё раз.');
   if (await sql(env, 'SELECT 1 FROM players WHERE roblox_id=?', user.id).first())
-    return send(env, p.id, '❌ Этот аккаунт Roblox уже зарегистрирован. Напишите другой ник.');
-  const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-  await setState(env, p.id, state, { id: user.id, name: user.name, code });
-  return send(env, p.id, `Добавьте код ${code} в описание своего профиля Roblox, сохраните и нажмите кнопку.`,
-    ik([[['✅ Проверить', 'verify']], [['✏️ Изменить ник', 'renick']]]));
+    return send(env, p.id, '❌ Этот ник уже зарегистрирован. Напишите другой.');
+  if (change) return invoice(env, p, 'Смена никнейма', `nick:${user.id}:${user.name}`, PRICE.nick);
+  await sql(env, 'UPDATE OR IGNORE players SET roblox_id=?, roblox_name=?, state=NULL, data=NULL WHERE id=?', user.id, user.name, p.id).run();
+  return send(env, p.id, '✅ Успешная регистрация!', menu(env, p));
 }
 
 // ---------- Сообщения ----------
@@ -120,7 +113,7 @@ async function onMessage(env, m) {
   if (p.banned) return banNotice(env, p);
 
   if (!p.roblox_id) {
-    if (p.state?.startsWith('reg') && text && !text.startsWith('/')) return askCode(env, p, text, 'reg_code');
+    if (p.state?.startsWith('reg') && text && !text.startsWith('/')) return setNick(env, p, text, false);
     await setState(env, p.id, 'reg_nick');
     return say('Привет! Напишите ник, под которым вы играете в Roblox.', { reply_markup: { remove_keyboard: true } });
   }
@@ -176,7 +169,7 @@ async function onMessage(env, m) {
       return preview(env, p, 'fa', `${head('СВОБОДНЫЙ АГЕНТ')}\n\n▫️ ${tag(p)} — Ищет клуб\n\n▫️ P.s: ${text}`);
     return preview(env, p, 'text', `${head('ОБЪЯВЛЕНИЕ')}\n\n▫️ ${tag(p)} — ${p.club}\n\n${text}`);
   }
-  if (p.state === 'nick_new' || p.state === 'nick_code') return askCode(env, p, text, 'nick_code');
+  if (p.state === 'nick_new' || p.state === 'nick_code') return setNick(env, p, text, true);
 
   if (!isAdmin(env, p)) return say('Выберите действие в меню 👇', menu(env, p));
   if (!p.state) return say('Выберите действие в меню 👇', menu(env, p));
@@ -249,39 +242,11 @@ async function onCallback(env, q) {
     if (a === 'buy_unban' && p.ban_price) return invoice(env, p, 'Разбан', `unban:${p.ban_price}`, p.ban_price);
     return banNotice(env, p);
   }
-  if (a === 'renick') {
-    await setState(env, p.id, p.roblox_id ? 'nick_new' : 'reg_nick');
-    return say('Напишите ник в Roblox.');
-  }
-  if (a === 'verify') {
-    if (p.state !== 'reg_code' && p.state !== 'nick_code') return;
-    const d = JSON.parse(p.data);
-    let about;
-    try { about = await robloxDescription(d.id); }
-    catch { return say('Roblox не отвечает, попробуйте позже.'); }
-    if (!about.toLowerCase().includes(d.code)) {
-      // Roblox скрыл цифры фильтром: выдаём код из слов
-      if (about.includes('###')) {
-        const words = ['apple', 'river', 'cloud', 'tiger', 'green', 'stone', 'music', 'house', 'lemon', 'snow', 'bird', 'moon'];
-        const code = [...crypto.getRandomValues(new Uint32Array(3))].map((n) => words[n % words.length]).join(' ');
-        await setState(env, p.id, p.state, { ...d, code });
-        return say(`Roblox скрыл цифры (###). Замените их в описании на эти слова:\n\n${code}\n\nСохраните и нажмите «Проверить».`,
-          ik([[['✅ Проверить', 'verify']], [['✏️ Изменить ник', 'renick']]]));
-      }
-      return say(`❌ Вы не добавили код ${d.code} в описание.\n\nСейчас бот видит в профиле ${d.name}:\n«${about.slice(0, 500) || 'описание пустое'}»`,
-        ik([[['✅ Проверить ещё раз', 'verify']], [['✏️ Изменить ник', 'renick']]]));
-    }
-    await hide();
-    if (p.state === 'nick_code') return invoice(env, p, 'Смена никнейма', `nick:${d.id}:${d.name}`, PRICE.nick);
-    const r = await sql(env, 'UPDATE OR IGNORE players SET roblox_id=?, roblox_name=?, state=NULL, data=NULL WHERE id=?', d.id, d.name, p.id).run();
-    if (!r.meta.changes) return say('Этот аккаунт уже зарегистрирован.');
-    return say('✅ Успешная регистрация!', menu(env, p));
-  }
   if (!p.roblox_id) return;
 
   if (a === 'buy_nick') {
     await setState(env, p.id, 'nick_new');
-    return say('Напишите новый ник в Roblox. Оплата будет после проверки.', kb([[B.cancel]]));
+    return say('Напишите новый ник в Roblox. Потом придёт счёт на оплату.', kb([[B.cancel]]));
   }
   if (a === 'buy_back') {
     if (!p.retired) return say('Ваша карьера не завершена.');

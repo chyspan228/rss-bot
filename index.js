@@ -259,7 +259,18 @@ async function onCallback(env, q) {
     let about;
     try { about = await robloxDescription(d.id); }
     catch { return say('Roblox не отвечает, попробуйте позже.'); }
-    if (!about.includes(d.code)) return say(`❌ Вы не добавили код ${d.code} в описание.`);
+    if (!about.toLowerCase().includes(d.code)) {
+      // Roblox скрыл цифры фильтром: выдаём код из слов
+      if (about.includes('###')) {
+        const words = ['apple', 'river', 'cloud', 'tiger', 'green', 'stone', 'music', 'house', 'lemon', 'snow', 'bird', 'moon'];
+        const code = [...crypto.getRandomValues(new Uint32Array(3))].map((n) => words[n % words.length]).join(' ');
+        await setState(env, p.id, p.state, { ...d, code });
+        return say(`Roblox скрыл цифры (###). Замените их в описании на эти слова:\n\n${code}\n\nСохраните и нажмите «Проверить».`,
+          ik([[['✅ Проверить', 'verify']], [['✏️ Изменить ник', 'renick']]]));
+      }
+      return say(`❌ Вы не добавили код ${d.code} в описание.\n\nСейчас бот видит в профиле ${d.name}:\n«${about.slice(0, 500) || 'описание пустое'}»`,
+        ik([[['✅ Проверить ещё раз', 'verify']], [['✏️ Изменить ник', 'renick']]]));
+    }
     await hide();
     if (p.state === 'nick_code') return invoice(env, p, 'Смена никнейма', `nick:${d.id}:${d.name}`, PRICE.nick);
     const r = await sql(env, 'UPDATE OR IGNORE players SET roblox_id=?, roblox_name=?, state=NULL, data=NULL WHERE id=?', d.id, d.name, p.id).run();

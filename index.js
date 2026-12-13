@@ -32,6 +32,16 @@ async function setup(host) {
   });
 }
 
+const queues = new Map();
+function enqueue(u) {
+  const id = (u.message || u.callback_query || u.pre_checkout_query)?.from.id;
+  const next = (queues.get(id) || Promise.resolve())
+    .then(() => onUpdate(u))
+    .catch((e) => console.error(e))
+    .finally(() => { if (queues.get(id) === next) queues.delete(id); });
+  queues.set(id, next);
+}
+
 async function onUpdate(u) {
   if (u.pre_checkout_query) await preCheckout(env, u.pre_checkout_query);
   else if (u.message?.chat.type === 'private') await onMessage(env, u.message);
@@ -100,10 +110,9 @@ async function setNick(env, p, name, change) {
 // ---------- Сообщения ----------
 async function onMessage(env, m) {
   const f = m.from;
-  await sql(env, `INSERT INTO players (id, username, first_name) VALUES (?,?,?)
-    ON CONFLICT(id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name`,
-    f.id, f.username || null, f.first_name).run();
-  const p = await getPlayer(env, f.id);
+  const p = await sql(env, `INSERT INTO players (id, username, first_name) VALUES (?,?,?)
+    ON CONFLICT(id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name RETURNING *`,
+    f.id, f.username || null, f.first_name).first();
   if (m.successful_payment) return paid(env, p, m.successful_payment);
   const text = (m.text || '').trim();
   const say = (t, extra) => send(env, p.id, t, extra);
@@ -334,8 +343,7 @@ http.createServer(async (req, res) => {
       if (req.headers['x-telegram-bot-api-secret-token'] !== env.SECRET) return reply(403, 'forbidden');
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      try { await onUpdate(JSON.parse(Buffer.concat(chunks).toString())); }
-      catch (e) { console.error(e); }
+      enqueue(JSON.parse(Buffer.concat(chunks).toString()));
     }
     reply(200, 'ok');
   } catch (e) {
@@ -343,3 +351,8 @@ http.createServer(async (req, res) => {
     reply(500, 'error');
   }
 }).listen(env.PORT || 3000, '0.0.0.0', () => console.log('Бот запущен'));
+
+// Не даём бесплатному Render уснуть (адрес Render подставляет сам)
+if (env.RENDER_EXTERNAL_URL) {
+  setInterval(() => fetch(env.RENDER_EXTERNAL_URL).catch(() => {}), 10 * 60 * 1000);
+}
